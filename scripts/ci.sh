@@ -11,7 +11,7 @@ else
     BAZEL="${BAZEL:-bazel}"
 fi
 if command -v clang-format >/dev/null 2>&1; then
-    find include tests -type f \( -name '*.h' -o -name '*.cc' \) -print0 \
+    find include src tests -type f \( -name '*.h' -o -name '*.cc' \) -print0 \
         | xargs -0 clang-format --dry-run --Werror
 fi
 "$BAZEL" test //...

@@ -103,9 +103,31 @@ cd /home/stella/media-hub-ws/sources/loom-serve-voice
 bazel test //...
 ```
 
+Run the fixture-backed reference server locally:
+
+```sh
+bazel build //src:loom-serve-voice
+./bazel-bin/src/loom-serve-voice --host=127.0.0.1 --port=8088
+# WebSocket endpoint: ws://127.0.0.1:8088/v1/stream (model "fixture")
+```
+
+`model: "fixture"` is deterministic and dependency-free; `options.fixture`
+overrides its `quantum_frames`, `segment_frames`, `processing_delay_ms`,
+`input_credit_frames`, `max_input_frames`, and `max_unacked_events` for
+tests/backpressure experiments (see `docs/protocol.md`).
+
 ## Status
 
-Bootstrap scaffold + protocol draft (2026-12-27). `loom.stream.v1` is
-**candidate/draft** and expected to change after the Moonshine backend and
-media-hub adapter are exercised and after consulting on upstream `#2056`
-alignment. See [docs/spike.md](docs/spike.md) for bead/task tracking.
+- Bootstrap scaffold + protocol draft (2026-12-27).
+- **Milestone 1 landed (`sw-aw7.1`, 2026-12-27):** fixture-backed protocol
+  shell + WebSocket server (`src/`: JSON, fixture backend, transport-neutral
+  session state machine, RFC 6455 transport/server, CLI) with conformance
+  tests covering ordering, revisions/finals, activity tiling, observations,
+  credits/backpressure stall/resume, malformed frames/messages, limits, EOF,
+  cancel/disconnect, concurrent streams and statistics (`./scripts/ci.sh`
+  passes).
+- Next: Moonshine Streaming Tiny backend (`sw-aw7.2`), then media-hub
+  streaming role + Tap-to-Start policy spike (`sw-aw7.3`). `loom.stream.v1`
+  remains **candidate/draft** and expected to change after those and after
+  consulting on upstream `#2056` alignment. See [docs/spike.md](docs/spike.md)
+  for bead/task tracking.

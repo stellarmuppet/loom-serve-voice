@@ -73,6 +73,28 @@ prototyping inside `hrx-system`/`loom-serve` first.
   `scripts/ci.sh`.
 - Draft protocol (`docs/protocol.md`) and upstream alignment notes
   (`docs/upstream-alignment.md`) written.
-- Next: task out tracker epic/tasks in workspace beads; implement milestone 1
-  (fixture-backed protocol server), then Moonshine backend; half-streaming
-  Granite/Qwen3-ASR tasks in parallel.
+- Tracker epic/tasks created in workspace beads (`sw-aw7` + `.1`–`.7`).
+- **Milestone 1 complete (`sw-aw7.1`, 2026-12-27):** protocol shell
+  `loom.stream.v1` + deterministic fixture backend + reference WebSocket
+  server (`/v1/stream`, one stream per connection, concurrent connections) and
+  conformance tests implemented:
+  - `src/json` minimal strict RFC 8259 parser/serializer (exact uint64);
+  - `src/fixture_backend` deterministic energy-driven transcripts/activity/
+    `turn_complete` observations, quantum/segment steps, EOF flush/finalize;
+  - `src/session` transport-neutral state machine: credits/backpressure,
+    bounded unacked events, acks, EOF, cancel/disconnect, limits, stable error
+    codes, statistics;
+  - `src/websocket` RFC 6455 server framing/handshake + TCP server/CLI
+    (`bazel-bin/src/loom-serve-voice`);
+  - tests (`//tests:json_test`, `fixture_test`, `session_test`,
+    `server_integration_test`, `version_test`) cover happy path with
+    revisions/finals/activity/observation, multiple segments, flow-control
+    stall/resume, malformed frames/messages, limits, EOF flush/finalization,
+    cancel/disconnect, concurrent streams over real WebSocket and stats.
+  - `docs/protocol.md` synchronized with the implemented behavior.
+  - `./scripts/ci.sh` passes (clang-format dry-run + `bazel test //...`).
+- Next: milestone 2 (`sw-aw7.2`) Moonshine Streaming Tiny continuing-input
+  backend; milestone 5/6 (`sw-aw7.5`/`.6`) half-streaming Granite/Qwen3-ASR
+  can proceed in parallel now that the wire contract is concrete; milestone 3
+  (`sw-aw7.3`) media-hub streaming role + Tap-to-Start policy spike after
+  `.2`; milestone 4 upstream alignment consult after `.3`.

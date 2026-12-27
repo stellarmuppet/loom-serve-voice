@@ -13,3 +13,9 @@ cc_library(
     hdrs = ["loom/serve/voice/version.h"],
     includes = ["."],
 )
+
+cc_library(
+    name = "protocol",
+    hdrs = ["loom/serve/voice/protocol.h"],
+    includes = ["."],
+)

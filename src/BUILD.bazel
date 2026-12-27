@@ -1,0 +1,64 @@
+# Copyright 2026 The loom-serve-voice Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "json",
+    srcs = ["json.cc"],
+    hdrs = ["json.h"],
+)
+
+cc_library(
+    name = "fixture_backend",
+    srcs = ["fixture_backend.cc"],
+    hdrs = ["fixture_backend.h"],
+    deps = [
+        ":json",
+        "//include:protocol",
+    ],
+)
+
+cc_library(
+    name = "session",
+    srcs = ["session.cc"],
+    hdrs = ["session.h"],
+    copts = ["-pthread"],
+    linkopts = ["-pthread"],
+    deps = [
+        ":fixture_backend",
+        ":json",
+        "//include:protocol",
+        "//include:version",
+    ],
+)
+
+cc_library(
+    name = "websocket",
+    srcs = ["websocket.cc"],
+    hdrs = ["websocket.h"],
+    copts = ["-pthread"],
+    linkopts = ["-pthread"],
+    deps = [
+        ":fixture_backend",
+        ":session",
+        "//include:protocol",
+    ],
+)
+
+cc_binary(
+    name = "loom-serve-voice",
+    srcs = ["main.cc"],
+    copts = ["-pthread"],
+    linkopts = ["-pthread"],
+    deps = [
+        ":websocket",
+        "//include:protocol",
+    ],
+)

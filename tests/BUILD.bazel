@@ -13,3 +13,43 @@ cc_test(
     srcs = ["version_test.cc"],
     deps = ["//include:version"],
 )
+
+cc_test(
+    name = "json_test",
+    srcs = ["json_test.cc", "test_util.h"],
+    deps = ["//src:json"],
+)
+
+cc_test(
+    name = "fixture_test",
+    srcs = ["fixture_test.cc", "test_util.h"],
+    deps = [
+        "//src:fixture_backend",
+        "//src:json",
+    ],
+)
+
+cc_test(
+    name = "session_test",
+    srcs = ["session_test.cc", "test_util.h"],
+    copts = ["-pthread"],
+    linkopts = ["-pthread"],
+    deps = [
+        "//include:protocol",
+        "//src:json",
+        "//src:session",
+    ],
+)
+
+cc_test(
+    name = "server_integration_test",
+    srcs = ["server_integration_test.cc", "test_util.h"],
+    copts = ["-pthread"],
+    linkopts = ["-pthread"],
+    deps = [
+        "//include:protocol",
+        "//src:fixture_backend",
+        "//src:json",
+        "//src:websocket",
+    ],
+)
