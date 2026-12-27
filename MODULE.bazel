@@ -1,0 +1,22 @@
+# Copyright 2026 The loom-serve-voice Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+"""Bazel module identity for the loom-serve-voice reference server.
+
+The first spike is dependency-free (protocol/fixture shell). When the Loom
+model host is wired in, add the HRX module dependency/override here following
+upstream hrx-system conventions rather than vendoring runtime code.
+"""
+
+module(
+    name = "loom_serve_voice",
+    version = "0.0.0",
+    bazel_compatibility = [">=9.3.2"],
+)
+
+# Bazel 9 requires explicit C/C++ rules. Pin the same rules_cc version used by
+# upstream hrx-system so BUILD files stay portable when HRX is added.
+bazel_dep(name = "rules_cc", version = "0.2.26")

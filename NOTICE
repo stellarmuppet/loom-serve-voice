@@ -1,0 +1,11 @@
+loom-serve-voice
+Copyright 2026 The loom-serve-voice Authors
+
+This is an experimental streaming voice-server reference implementation for
+Loom. It is not an official component of the ROCm stack or of HRX/Loom, and
+it is expected to be subsumed by upstream loom-serve once the streaming
+audio/observation protocol has been validated.
+
+Licensing and build/format conventions are derived from ROCm/hrx-system
+(Apache-2.0 WITH LLVM-exception). Model packages and checkpoints retain their
+own upstream licenses and notices.

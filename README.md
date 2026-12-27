@@ -1,0 +1,104 @@
+# loom-serve-voice
+
+**Experimental streaming voice-server reference implementation for Loom.**
+
+> This repository is a deliberate incubation/reference project, **not a
+> permanent fork of Loom serving**. The streaming recognition/observation
+> protocol and host behavior learned here are intended to be **subsumed by
+> upstream `loom-serve`** (ROCm/hrx-system) once validated. It is not an
+> official ROCm or HRX component. See [docs/upstream-alignment.md](docs/upstream-alignment.md).
+
+## Why this exists
+
+`loom-serve` already has a native continuing recognition stream service
+(continuing F32 PCM input with credits/backpressure, explicit EOF, transcript
+revisions, activity observations, per-stream statistics), but its HTTP profile
+is finite-upload only (`POST /v1/audio/transcriptions`), and live microphone
+streaming / typed end-of-turn observations are not exposed over the network.
+For media-hub's streaming-audio phase — Tap-to-Start, VAD/endpointing/EOU,
+half-streaming Granite/Qwen3-ASR, and future streaming models — that missing
+back-plane is the bottleneck.
+
+This server is a small, protocol-first **reference streaming voice server**:
+
+- exposes a candidate wire profile aligned with Loom's native recognition
+  stream semantics and upstream realtime work;
+- carries typed, source-ordered observations (transcript revisions, activity
+  intervals, named scalar scores such as `turn_complete`) rather than a
+  transcript-only endpoint;
+- lets media-hub talk to it through a narrow model-role adapter;
+- gives upstream `loom-serve` concrete wire semantics, fixture conformance
+  tests, host behavior and performance evidence to adopt.
+
+## Scope
+
+In scope for the first spike:
+
+- protocol/v0 spec and deterministic fixture backend;
+- minimal server shell with credits/backpressure, explicit EOF, cancel,
+  revisions, activity/observation events and terminal statistics;
+- first real streaming backend using the existing **Moonshine Streaming Tiny**
+  Loom model package (`hrx-library`, MIT) just to bring up the server and
+  protocol;
+- media-hub streaming client/role adapter and Tap-to-Start policy spike;
+- upstream alignment notes (Loom native stream contract and `#2056`
+  `/v1/realtime` WIP).
+
+Follow-on work (tasked while this spike lands):
+
+- half-streaming mode for **Granite Speech 470M** and **Qwen3-ASR-1.7B**
+  (feed packets to encode/cache while the user speaks, finalize quickly at
+  commit);
+- model fan-out once the back-plane is stable (for example Parakeet Realtime
+  EOU 120M, Kyutai STT 1B semantic VAD, EOU score models);
+- upstream `loom-serve` adoption and retirement of this reference server.
+
+Out of scope for this repo: chat/LLM orchestration, TTS, UI orchestration,
+barge-in policy, cloud transports, or forking Loom runtime/compiler code.
+
+## Protocol and design docs
+
+- [docs/protocol.md](docs/protocol.md) — candidate `loom.stream.v1` wire
+  protocol (WebSocket JSON control/events + binary PCM frames, credits,
+  typed transcript/activity/observation events, cancellation, stats).
+- [docs/upstream-alignment.md](docs/upstream-alignment.md) — mapping to Loom's
+  native `recognition` continuing stream API/events and upstream conventions;
+  questions to settle with the lead/upstream after the prototype.
+- [docs/spike.md](docs/spike.md) — spike milestones, backends, acceptance and
+  current status.
+
+## Upstream conventions and build setup
+
+This repo follows `ROCm/hrx-system` conventions to the extent practical for a
+small incubation repo:
+
+- **License:** Apache-2.0 WITH LLVM-exception (`LICENSE`); new source files
+  carry the upstream SPDX header. Third-party code/weights retain their own
+  notices; `NOTICE` records this project's status.
+- **Formatting/editor conventions:** `.clang-format` (Google-based, insert
+  braces), `.editorconfig`, `.gitignore` and `.bazelversion` mirror upstream.
+- **Build:** source-tree **Bazel** (`MODULE.bazel`, `BUILD.bazel`); the
+  protocol shell is dependency-free for now. When the Loom model host is
+  wired in, depend on the HRX/Loom module (or local override during
+  development) rather than vendoring runtime code.
+- **Developer checks:** `scripts/ci.sh` runs `clang-format --dry-run --Werror`
+  when available and `bazel test //...` (uses the workspace-local HRX Bazel
+  tool root when present). Upstream `dev.py`/CMake install and embedding
+  workflows can be layered in when the repo needs SDK packaging.
+- **Tests:** unit/fixture tests live beside the code (`tests/`), with
+  deterministic fixtures rather than learned checkpoints; model backends are
+  brought in after the protocol shell passes.
+
+```sh
+cd /home/stella/media-hub-ws/sources/loom-serve-voice
+./scripts/ci.sh
+# or:
+bazel test //...
+```
+
+## Status
+
+Bootstrap scaffold + protocol draft (2026-12-27). `loom.stream.v1` is
+**candidate/draft** and expected to change after the Moonshine backend and
+media-hub adapter are exercised and after consulting on upstream `#2056`
+alignment. See [docs/spike.md](docs/spike.md) for bead/task tracking.
