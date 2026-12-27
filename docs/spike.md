@@ -140,3 +140,19 @@ prototyping inside `hrx-system`/`loom-serve` first.
   Granite/Qwen3-ASR can proceed in parallel now that the wire contract and
   Moonshine host are concrete; milestone 4 upstream alignment consult after
   `.3`.
+
+## Post-milestone follow-ups (2026-12-27)
+
+- Added C++ importer linkage (`@hrx//loom/binding/c/import/cxx` +
+  `--@hrx//loom/config/import:enable=cxx` in `.bazelrc`) so committed `.cxx`
+  half-streaming cards work directly through the generic model slot (Granite
+  Speech 470M `streaming` preset verified on GPU 0 over WebSocket; ~117 ms
+  open→complete for `short.pcm`, single final event, exact transcript).
+- Fixed cancelled/errored stream row lifetime: cancel and pre-open pump the
+  native owner turn (`PumpServiceLocked`) after `stream_close` / before
+  `try_open`; 6 sequential cancel/reopen cycles pass on Moonshine's 4-row
+  deployment.
+- Half-streaming model results live in `granite-speech-loom@51f683a` and
+  `qwen3-asr-loom@508c5b7`; hub integration and live Tap-to-Start smoke are in
+  `media-hub@4732e73`. CPU reference/benchmark sweeps for Qwen3-ASR were
+  descoped by user direction; Granite CPU evidence was already recorded.

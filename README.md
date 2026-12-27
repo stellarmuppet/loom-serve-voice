@@ -148,8 +148,25 @@ python3 scripts/moonshine_smoke.py --port 8088 \
 The prototype host links the upstream Loom recognition model/stream service
 through the local `../hrx-system` Bazel module override and therefore enables
 `build --nocheck_visibility` in `.bazelrc` (upstream's implementation targets
-are not yet public; see `docs/upstream-alignment.md`). The upstream runtime is
-not vendored or forked.
+are not yet public; see `docs/upstream-alignment.md`). `.bazelrc` also enables
+`--@hrx//loom/config/import:enable=cxx` and the host links
+`@hrx//loom/binding/c/import/cxx`, so C++-authored model cards (`.cxx`
+providers) work directly without the `.loom`-import workaround. The generic
+`--moonshine-model` / `--moonshine-preset` slot can therefore host the
+half-streaming model packages too, for example:
+
+```sh
+./bazel-bin/src/loom-serve-voice --host=127.0.0.1 --port=8088 \
+  --device=amdgpu://0 --workers=8 --pool-backing=elastic \
+  --moonshine-model=/home/stella/media-hub-ws/sources/granite-speech-loom \
+  --moonshine-preset=streaming
+# model: ibm-granite/granite-speech-5.0-470m-turboctc (transcript-only)
+```
+
+Cancelled/errored native streams now pump the serialized native service owner
+turn so closed rows retire promptly (verified by 6 sequential cancel/reopen
+cycles against the 4-row Moonshine deployment). The upstream runtime is not
+vendored or forked.
 
 ## Status
 

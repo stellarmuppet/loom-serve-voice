@@ -124,6 +124,21 @@ validates the wire profile against real upstream code without modifying
   - Candidate upstream delta: public embedding declarations/targets for
     recognition model load + native stream service, plus the `observation`
     event/stream profile proposal. No upstream changes made.
+  - **C++ importer / half-streaming packages:** the host now links
+    `@hrx//loom/binding/c/import/cxx` and enables
+    `--@hrx//loom/config/import:enable=cxx` (upstream
+    `--config=loom-importer-cxx` composition), so committed `.cxx` cards work
+    directly: verified Granite Speech 470M (`--moonshine-preset=streaming`,
+    model `ibm-granite/granite-speech-5.0-470m-turboctc`) over WebSocket on
+    GPU 0 (`short.pcm` exact transcript, single final transcript event,
+    ~117 ms open→complete including audio burst). The same generic slot
+    accepts Qwen3-ASR half-streaming (`--moonshine-preset=default`). No
+    `.loom`-import workaround is needed in this repo.
+  - **Closed-row lifecycle:** `MoonshineStream::Cancel` / `OpenStream` now
+    pump `loom_runtime_device_group_advance` + the native stream service
+    owner turn after `stream_close`, retiring cancelled/errored rows promptly
+    (verified with 6 sequential cancel/reopen cycles on the 4-row Moonshine
+    deployment).
 
 ## Open questions for lead/upstream consultation (after prototype)
 

@@ -10,3 +10,7 @@ test --test_output=errors
 # override until upstream exports a public embedding surface (see
 # docs/upstream-alignment.md).
 build --nocheck_visibility
+
+# Serve Loom C++-authored model cards (.cxx providers) directly, matching
+# upstream loom-serve's --config=loom-importer-cxx composition.
+build --@hrx//loom/config/import:enable=cxx

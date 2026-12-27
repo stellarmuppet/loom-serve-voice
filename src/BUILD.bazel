@@ -75,6 +75,7 @@ cc_library(
     deps = [
         ":fixture_backend",
         ":stream_backend",
+        "@hrx//loom/binding/c/import/cxx",
         "@hrx//loom/binding/c/target/amdgpu:iree_hal",
         "@hrx//loom/binding/c/target/configured",
         "@hrx//loom/binding/c/target/cpu:iree_hal",

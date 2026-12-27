@@ -106,6 +106,32 @@ struct MoonshineServiceImpl {
 
   bool Initialize(std::string* error);
   void Shutdown();
+  // Advances the serialized native service owner turn so closed/cancelled
+  // stream rows retire promptly (caller holds |mutex|).
+  void PumpServiceLocked() {
+    if (service == nullptr) {
+      return;
+    }
+    for (int step = 0; step < 4; ++step) {
+      if (group != nullptr) {
+        iree_status_t status = loom_runtime_device_group_advance(group);
+        if (!iree_status_is_ok(status)) {
+          iree_status_free(status);
+          return;
+        }
+      }
+      bool progress = false;
+      iree_status_t status = loom_serve_recognition_stream_service_advance(
+          service, /*stopping=*/false, &progress);
+      if (!iree_status_is_ok(status)) {
+        iree_status_free(status);
+        return;
+      }
+      if (!progress) {
+        break;
+      }
+    }
+  }
 };
 
 namespace {
@@ -302,6 +328,7 @@ class MoonshineStream : public StreamBackend {
     if (stream_ != nullptr) {
       loom_serve_recognition_stream_close(stream_);
       stream_ = nullptr;
+      impl_->PumpServiceLocked();
     }
   }
 
@@ -855,15 +882,20 @@ std::unique_ptr<StreamBackend> MoonshineService::OpenStream(
   native_request.outputs = LOOM_SERVE_RECOGNITION_OUTPUT_TRANSCRIPT;
   loom_serve_recognition_completion_t completion{};
   loom_serve_recognition_stream_t* stream = nullptr;
-  iree_status_t status = loom_serve_recognition_stream_service_try_open(
-      impl_->service, &native_request, completion, &stream);
-  if (!iree_status_is_ok(status)) {
-    if (error != nullptr) {
-      *error =
-          "failed to open native recognition stream: " + DescribeStatus(status);
+  iree_status_t status = iree_ok_status();
+  for (int attempt = 0; attempt < 4 && stream == nullptr; ++attempt) {
+    // Retire any closed/cancelled rows before testing bounded admission.
+    impl_->PumpServiceLocked();
+    status = loom_serve_recognition_stream_service_try_open(
+        impl_->service, &native_request, completion, &stream);
+    if (!iree_status_is_ok(status)) {
+      if (error != nullptr) {
+        *error = "failed to open native recognition stream: " +
+                 DescribeStatus(status);
+      }
+      iree_status_free(status);
+      return nullptr;
     }
-    iree_status_free(status);
-    return nullptr;
   }
   if (stream == nullptr) {
     if (retryable != nullptr) {
