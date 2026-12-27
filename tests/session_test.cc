@@ -94,9 +94,112 @@ class MemoryTransport : public SessionCallbacks {
   int close_requests = 0;
 };
 
+class FakeMoonshineBackend : public loom_serve_voice::StreamBackend {
+ public:
+  FakeMoonshineBackend() {
+    geometry_.sample_rate = 16000;
+    geometry_.channels = 1;
+    geometry_.format = "pcm16le";
+    limits_.max_input_frames = 1000;
+    limits_.input_credit_frames = 100;
+    limits_.max_unacked_events = 8;
+  }
+  const loom_serve_voice::StreamGeometry& geometry() const override {
+    return geometry_;
+  }
+  const loom_serve_voice::StreamLimits& limits() const override {
+    return limits_;
+  }
+  uint32_t supported_outputs() const override {
+    return loom_serve_voice::kOutputTranscript;
+  }
+  void Write(const std::vector<int16_t>&, uint64_t frame_count) override {
+    buffered_ += frame_count;
+    if (!emitted_ && buffered_ >= 100) {
+      loom_serve_voice::StreamEvent event;
+      event.kind = loom_serve_voice::StreamEventKind::kTranscript;
+      event.segment_id = 0;
+      event.revision = 1;
+      event.final = true;
+      event.text = "hello";
+      event.has_frames = true;
+      event.begin_frame = 0;
+      event.end_frame = buffered_;
+      queued_.push_back(event);
+      consumed_ += buffered_;
+      buffered_ = 0;
+      emitted_ = true;
+    }
+  }
+  void Finish() override { finished_ = true; }
+  bool Advance(uint64_t max_events,
+               loom_serve_voice::BackendOutput* output) override {
+    if (!queued_.empty() && max_events > 0) {
+      output->events.push_back(queued_.front());
+      queued_.erase(queued_.begin());
+      output->consumed_frames += consumed_;
+      consumed_ = 0;
+      return true;
+    }
+    if (finished_ && queued_.empty()) {
+      done_ = true;
+    }
+    return false;
+  }
+  bool done() const override { return done_; }
+  void AugmentStatistics(
+      std::vector<std::pair<std::string, JsonValue>>* stats) override {
+    loom_serve_voice::SetStatField(stats, "fake_backend_field",
+                                   JsonValue::Uint(42));
+  }
+
+ private:
+  loom_serve_voice::StreamGeometry geometry_;
+  loom_serve_voice::StreamLimits limits_;
+  std::vector<loom_serve_voice::StreamEvent> queued_;
+  uint64_t buffered_ = 0;
+  uint64_t consumed_ = 0;
+  bool emitted_ = false;
+  bool finished_ = false;
+  bool done_ = false;
+};
+
+class FakeMoonshineHost : public loom_serve_voice::MoonshineHost {
+ public:
+  bool AcceptsModel(std::string_view model) const override {
+    return model == "moonshine";
+  }
+  uint32_t SupportedOutputs(const std::string&) const override {
+    return loom_serve_voice::kOutputTranscript;
+  }
+  std::unique_ptr<loom_serve_voice::StreamBackend> OpenStream(
+      const std::string&,
+      const loom_serve_voice::MoonshineStreamRequest& request, bool* retryable,
+      std::string* error) override {
+    ++open_calls;
+    last_request = request;
+    if (busy) {
+      *retryable = true;
+      *error = "all slots busy";
+      return nullptr;
+    }
+    if (fail) {
+      *retryable = false;
+      *error = "backend open failed";
+      return nullptr;
+    }
+    return std::make_unique<FakeMoonshineBackend>();
+  }
+  bool busy = false;
+  bool fail = false;
+  int open_calls = 0;
+  loom_serve_voice::MoonshineStreamRequest last_request;
+};
+
 class Harness {
  public:
-  Harness() : session(&transport, "s-test", FixtureConfig{}) {}
+  explicit Harness(loom_serve_voice::MoonshineHost* host = nullptr)
+      : session(&transport, "s-test", FixtureConfig{}, host) {}
 
   void Send(const JsonValue& message) {
     session.HandleText(SerializeJson(message));
@@ -216,10 +319,11 @@ JsonValue OpenAndRead(Harness* harness, const JsonValue& options) {
 }
 
 void ExpectError(const JsonValue& message, const std::string& code,
-                 bool expect_request_id, bool expect_stream_id) {
+                 bool expect_request_id, bool expect_stream_id,
+                 bool expect_retryable = false) {
   CHECK_EQ_STR(TypeOf(message), "error");
   CHECK_EQ_STR(StringField(message, "code"), code);
-  CHECK(!BoolField(message, "retryable"));
+  CHECK_EQ_I(BoolField(message, "retryable"), expect_retryable);
   CHECK(message.Find("request_id") != nullptr || !expect_request_id);
   CHECK(message.Find("stream_id") != nullptr || !expect_stream_id);
 }
@@ -827,6 +931,85 @@ void TestCancelDisconnectAndPing() {
   }
 }
 
+void TestMoonshineModelDispatchThroughSession() {
+  {
+    FakeMoonshineHost host;
+    Harness harness(&host);
+    harness.Send(MakeOpen("r-moonshine", nullptr, {}, false, "moonshine"));
+    std::vector<JsonValue> messages = harness.Read();
+    CHECK_EQ_U(messages.size(), 2);
+    CHECK_EQ_STR(TypeOf(messages[0]), "opened");
+    CHECK_EQ_STR(StringField(messages[0], "model"), "moonshine");
+    const JsonValue& outputs = Field(messages[0], "outputs");
+    CHECK_EQ_U(outputs.array_items().size(), 1);
+    CHECK_EQ_STR(outputs.array_items()[0].string_value(), "transcript");
+    CHECK_EQ_U(UintField(Field(messages[0], "limits"), "max_input_frames"),
+               1000);
+    CHECK_EQ_U(UintField(Field(messages[0], "limits"), "input_credit_frames"),
+               100);
+    CHECK_EQ_U(host.open_calls, 1);
+    CHECK_EQ_U(host.last_request.output_mask,
+               loom_serve_voice::kOutputTranscript);
+    CHECK(host.last_request.language.empty());
+    CHECK(host.last_request.prompt.empty());
+
+    harness.SendBinary(BinaryFrame(0, 100, 0));
+    messages = harness.Read();
+    CHECK_EQ_U(messages.size(), 2);
+    CHECK_EQ_STR(TypeOf(messages[0]), "transcript");
+    CHECK_EQ_STR(StringField(messages[0], "text"), "hello");
+    CHECK(BoolField(messages[0], "final"));
+    CHECK_EQ_STR(TypeOf(messages[1]), "input.credit");
+    CHECK_EQ_U(UintField(messages[1], "frames"), 100);
+    harness.Send(MakeAck(1));
+    harness.Send(MakeObject({{"type", JsonValue::String("input.eof")}}));
+    JsonValue completed = harness.ReadOne();
+    CHECK_EQ_STR(TypeOf(completed), "completed");
+    CHECK_EQ_STR(StringField(completed, "transcript"), "hello");
+    CHECK_EQ_U(UintField(Field(completed, "statistics"), "fake_backend_field"),
+               42);
+  }
+  {
+    FakeMoonshineHost host;
+    Harness harness(&host);
+    JsonValue options = MakeObject({{"bogus", JsonValue::Uint(1)}});
+    harness.Send(MakeOpen("r-mo-bad-opt", &options, {}, true, "moonshine"));
+    ExpectError(harness.ReadOne(), "invalid_message", true, false);
+  }
+  {
+    FakeMoonshineHost host;
+    Harness harness(&host);
+    harness.Send(
+        MakeOpen("r-mo-activity", nullptr, {"activity"}, true, "moonshine"));
+    ExpectError(harness.ReadOne(), "unsupported_output", true, false);
+    CHECK_EQ_U(host.open_calls, 0);
+  }
+  {
+    FakeMoonshineHost host;
+    host.busy = true;
+    Harness harness(&host);
+    harness.Send(
+        MakeOpen("r-mo-busy", nullptr, {"transcript"}, true, "moonshine"));
+    JsonValue error = harness.ReadOne();
+    ExpectError(error, "source_error", true, false, /*expect_retryable=*/true);
+    CHECK_EQ_STR(StringField(error, "message"), "all slots busy");
+  }
+  {
+    FakeMoonshineHost host;
+    Harness harness(&host);
+    harness.Send(MakeOpen("r-mo-bad-geometry", nullptr, {"transcript"}, true,
+                          "moonshine", 24000));
+    ExpectError(harness.ReadOne(), "unsupported_geometry", true, false);
+    CHECK_EQ_U(host.open_calls, 1);
+  }
+  {
+    FakeMoonshineHost host;
+    Harness harness(&host);
+    harness.Send(MakeOpen("r-unknown", nullptr, {}, true, "fixture-other"));
+    ExpectError(harness.ReadOne(), "model_not_found", true, false);
+  }
+}
+
 void TestOutputSelectionAndOmittedOutputs() {
   {
     Harness harness;
@@ -871,5 +1054,6 @@ int main() {
   TestEofZeroInputRepeatedEofAndPartialFlush();
   TestCancelDisconnectAndPing();
   TestOutputSelectionAndOmittedOutputs();
+  TestMoonshineModelDispatchThroughSession();
   return 0;
 }

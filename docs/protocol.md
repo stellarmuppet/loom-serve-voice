@@ -326,7 +326,62 @@ The final `completed.transcript` joins finalized segment texts in order with
 `output_wait_ms`, `input_wait_ms`, `batch_count`, `batch_size_sum`,
 `batch_size_min`, `batch_size_max`. Timings are milliseconds since stream
 acceptance; the fixture reports `input_wait_ms` as 0 and batch shape as 1 per
-processed step (including a zero-frame EOF finalization step).
+processed step (including a zero-frame EOF finalization step). Real backends
+may add source-specific breakdown fields (for example the Moonshine
+`native_*_ms` fields above) and replace the standard timing fields with
+source-reported values.
+
+## Moonshine Streaming Tiny backend (`sw-aw7.2`)
+
+The reference server can host the upstream **Moonshine Streaming Tiny** Loom
+recognition package through a minimal continuing-input host over the upstream
+native `recognition` stream service (`loom_serve_recognition_stream_service_*`).
+Enable it at startup with `--moonshine-model=<path to fetched model.json or its
+directory>`; the fixture model remains available alongside it.
+
+- **Model names:** `moonshine`, `moonshine-ai/moonshine-streaming-tiny` (card
+  model id), and `moonshine-streaming-tiny` all select the loaded deployment.
+  `opened.model` echoes the requested name.
+- **Outputs:** Moonshine advertises only `transcript` (matching the model
+  package's `outputs`). If `outputs` is omitted, `opened.outputs` is
+  `["transcript"]`; requesting `activity` or `observation` (or any unsupported
+  subset) is `unsupported_output`.
+- **Options:** Moonshine has fixed geometry and rejects model options; a
+  non-empty `options` object is `invalid_message` (`options: {}` is accepted).
+- **Request context:** Moonshine requires empty/none or two-letter `en`
+  language, an empty prompt, and greedy decoding. Omit `language`/`prompt`
+  (or use `"en"` and no prompt); other values surface as a terminal
+  `source_error` from the model package's request preparation.
+- **Geometry and limits:** wire geometry is fixed `16000 Hz, 1 channel,
+  pcm16le` (the host converts accepted PCM16 frames to normalized F32LE for
+  the native stream). `opened.limits` reports `max_input_frames = 655360`
+  (40.96 s at 16 kHz), `input_credit_frames = 320` (the native source input
+  window / 20 ms encoder quantum), and `max_unacked_events = 64`.
+- **Flow control and events:** host input credit mirrors native source
+  consumption (`stream_credit` increases -> `input.credit` deltas); transcript
+  revisions/finals are copied from native source events with segment identity,
+  revision, final flag, text, and frame extent. Native events are consumed into
+  the bounded wire event window; when `max_unacked_events` is full the server
+  stops calling the native owner advance until `events.ack` frees room. EOF
+  maps to native `stream_finish`; cancel/disconnect closes the native stream
+  handle immediately. Admission is bounded by the model's resident request
+  capacity (4); when all slots are busy the open fails with `source_error` and
+  `retryable: true`.
+- **Statistics:** `statistics` carries the standard fields plus the native
+  timing breakdown as `native_queue_ms`, `native_prepare_ms`,
+  `native_admission_ms`, `native_input_wait_ms`, `native_batch_prepare_ms`,
+  `native_submit_ms`, `native_completion_wait_ms`, `native_collect_ms`,
+  `native_output_wait_ms`, and `native_release_ms` (derived from Loom's
+  `loom_serve_recognition_stream_statistics_t`).
+- **Placement:** media/streaming models run on GPU 0 (`--device=amdgpu://0`,
+  display/media card) without `tools/gpu-lock`. Moonshine numerical kernels
+  are AMDGPU-only upstream (no x86 CPU kernel port in this package), so the
+  CPU reference for this backend is the fixture/test mocks, not a CPU
+  Moonshine run.
+- **Validation script:** `scripts/moonshine_smoke.py --port <port> [--pcm
+  file] [--expect text]` is a stdlib-only `loom.stream.v1` WebSocket client
+  that streams PCM16 with credits/acks and prints transcript + statistics.
+  See `docs/spike.md` for recorded GPU 0 evidence.
 
 ## First real backend and observations
 

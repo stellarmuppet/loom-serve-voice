@@ -87,7 +87,11 @@ small incubation repo:
   builds can override with `--override_module=hrx=/path/to/hrx-system` or a
   `git_override` pinned to the fork commit used by this workspace
   (`ad1e21cf4061edf7d84a22b358b5d015561ba17d`). Do not vendor Loom runtime
-  code; the fixture protocol shell does not link model/runtime targets yet.
+  code. The fixture backend remains dependency-free; the optional Moonshine
+  backend links the upstream recognition model/stream service targets from
+  `@hrx//loom/...` directly during the spike (`.bazelrc` currently enables
+  `--nocheck_visibility` because upstream implementation targets are not yet
+  public; see `docs/upstream-alignment.md`).
 - **Developer checks:** `scripts/ci.sh` runs `clang-format --dry-run --Werror`
   when available and `bazel test //...` (uses the workspace-local HRX Bazel
   tool root when present). Upstream `dev.py`/CMake install and embedding
@@ -116,6 +120,37 @@ overrides its `quantum_frames`, `segment_frames`, `processing_delay_ms`,
 `input_credit_frames`, `max_input_frames`, and `max_unacked_events` for
 tests/backpressure experiments (see `docs/protocol.md`).
 
+### Moonshine Streaming Tiny backend (GPU 0 media card)
+
+To serve the existing Moonshine Streaming Tiny Loom package (MIT, 16 kHz mono)
+through the native continuing recognition stream service, point the server at
+a fetched model card/directory on the **media card** (`amdgpu://0`; do not use
+GPU 1 or `tools/gpu-lock` for media models):
+
+```sh
+./bazel-bin/src/loom-serve-voice \
+  --host=127.0.0.1 --port=8088 \
+  --device=amdgpu://0 --workers=8 --pool-backing=elastic \
+  --moonshine-model=/home/stella/media-hub-ws/cache/loom/moonshine-streaming-tiny
+# add "--moonshine-preset=streaming" (default) or --memory-bytes=12gib as needed
+```
+
+This serves model names `moonshine`, `moonshine-ai/moonshine-streaming-tiny`
+and `moonshine-streaming-tiny` (transcript output only; omit `language`/
+`prompt` or use `"en"` and no prompt) alongside the fixture model. Validate
+with the stdlib-only smoke client:
+
+```sh
+python3 scripts/moonshine_smoke.py --port 8088 \
+  --expect "Good day, streaming speech should remain clear when the listener interrupts."
+```
+
+The prototype host links the upstream Loom recognition model/stream service
+through the local `../hrx-system` Bazel module override and therefore enables
+`build --nocheck_visibility` in `.bazelrc` (upstream's implementation targets
+are not yet public; see `docs/upstream-alignment.md`). The upstream runtime is
+not vendored or forked.
+
 ## Status
 
 - Bootstrap scaffold + protocol draft (2026-12-27).
@@ -126,8 +161,16 @@ tests/backpressure experiments (see `docs/protocol.md`).
   credits/backpressure stall/resume, malformed frames/messages, limits, EOF,
   cancel/disconnect, concurrent streams and statistics (`./scripts/ci.sh`
   passes).
-- Next: Moonshine Streaming Tiny backend (`sw-aw7.2`), then media-hub
-  streaming role + Tap-to-Start policy spike (`sw-aw7.3`). `loom.stream.v1`
-  remains **candidate/draft** and expected to change after those and after
-  consulting on upstream `#2056` alignment. See [docs/spike.md](docs/spike.md)
-  for bead/task tracking.
+- **Milestone 2 landed (`sw-aw7.2`, 2026-12-27):** Moonshine Streaming Tiny
+  continuing-input backend over the upstream native recognition stream
+  service (`src/moonshine_backend.*`, GPU 0 `amdgpu://0`, no `gpu-lock`),
+  transcript-only wire profile, native credit back-pressure, cancel/EOF,
+  native statistics breakdown; validated end-to-end over WebSocket with
+  exact reference transcript on the 3.84 s `short.pcm` fixture and concurrent
+  streams, partial/silence EOF, and fixture coexistence (see
+  [docs/spike.md](docs/spike.md)).
+- Next: media-hub streaming role + Tap-to-Start policy spike (`sw-aw7.3`),
+  half-streaming Granite/Qwen3-ASR (`sw-aw7.5`/`.6`). `loom.stream.v1` remains
+  **candidate/draft** and expected to change after those and after consulting
+  on upstream `#2056` alignment. See [docs/spike.md](docs/spike.md) for
+  bead/task tracking.

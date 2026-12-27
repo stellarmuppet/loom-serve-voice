@@ -19,6 +19,8 @@
 
 namespace loom_serve_voice {
 
+class MoonshineHost;
+
 // RFC 6455 Sec-WebSocket-Accept for a client Sec-WebSocket-Key (exposed for
 // the server handshake and conformance client tests).
 std::string ComputeWebSocketAccept(std::string_view key);
@@ -75,6 +77,7 @@ class VoiceServer {
     std::string host = "127.0.0.1";
     uint16_t port = 8088;
     FixtureConfig fixture;
+    MoonshineHost* moonshine = nullptr;
     size_t max_message_bytes = 1u << 20;
   };
 

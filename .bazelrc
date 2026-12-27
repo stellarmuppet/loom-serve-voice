@@ -4,3 +4,9 @@
 common --enable_bzlmod
 build --cxxopt=-std=c++20
 test --test_output=errors
+
+# Prototype bridge: the Moonshine host links upstream Loom recognition
+# stream/model implementation targets directly through the local hrx-system
+# override until upstream exports a public embedding surface (see
+# docs/upstream-alignment.md).
+build --nocheck_visibility

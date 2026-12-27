@@ -15,7 +15,6 @@
 #include <vector>
 
 #include "loom/serve/voice/protocol.h"
-#include "loom/serve/voice/version.h"
 
 namespace loom_serve_voice {
 
@@ -46,14 +45,51 @@ bool GetRequiredUint(const JsonValue& object, std::string_view key,
   return field != nullptr && field->is_number() && field->GetUint64(out);
 }
 
+// Adapter presenting the deterministic fixture stream through StreamBackend.
+class FixtureStreamBackend : public StreamBackend {
+ public:
+  FixtureStreamBackend(const FixtureConfig& config, uint32_t output_mask)
+      : stream_(config, output_mask) {}
+
+  const StreamGeometry& geometry() const override { return stream_.geometry(); }
+  const StreamLimits& limits() const override { return stream_.limits(); }
+  uint32_t supported_outputs() const override { return kOutputAll; }
+
+  void Write(const std::vector<int16_t>& samples,
+             uint64_t frame_count) override {
+    stream_.Write(samples, frame_count);
+  }
+  void Finish() override { stream_.Finish(); }
+
+  bool Advance(uint64_t max_events, BackendOutput* output) override {
+    if (!stream_.HasPendingStep()) {
+      return false;
+    }
+    if (stream_.NextStepEventCount() > max_events) {
+      return false;
+    }
+    uint64_t consumed = 0;
+    stream_.ProcessStep(&consumed, &output->events);
+    output->consumed_frames += consumed;
+    return true;
+  }
+
+  bool done() const override { return stream_.done(); }
+
+ private:
+  FixtureStream stream_;
+};
+
 }  // namespace
 
 StreamSession::StreamSession(SessionCallbacks* callbacks, std::string stream_id,
-                             FixtureConfig default_config)
+                             FixtureConfig default_config,
+                             MoonshineHost* moonshine)
     : callbacks_(callbacks),
       stream_id_(std::move(stream_id)),
       default_config_(default_config),
-      config_(default_config) {}
+      moonshine_(moonshine),
+      backend_(nullptr) {}
 
 StreamSession::~StreamSession() = default;
 
@@ -87,7 +123,10 @@ bool StreamSession::SendJson(const JsonValue& value) {
   if (!ok) {
     if (phase_ != Phase::kTerminal) {
       phase_ = Phase::kTerminal;
-      backend_.reset();
+      if (backend_) {
+        backend_->Cancel();
+        backend_.reset();
+      }
     }
     return false;
   }
@@ -111,7 +150,10 @@ void StreamSession::Fail(const std::string& code, const std::string& message,
     fields.emplace_back("stream_id", JsonValue::String(stream_id_));
   }
   phase_ = Phase::kTerminal;
-  backend_.reset();
+  if (backend_) {
+    backend_->Cancel();
+    backend_.reset();
+  }
   SendJson(JsonValue::ObjectValue(std::move(fields)));
   callbacks_->RequestClose();
 }
@@ -206,12 +248,15 @@ void StreamSession::HandleOpen(const JsonValue& message) {
          "stream.open requires a non-empty string model");
     return;
   }
-  if (model->string_value() != "fixture") {
-    Fail(error_code::kModelNotFound,
-         "unknown model '" + model->string_value() + "'");
+  const std::string requested_model = model->string_value();
+  const bool is_fixture = requested_model == "fixture";
+  const bool is_moonshine = !is_fixture && moonshine_ != nullptr &&
+                            moonshine_->AcceptsModel(requested_model);
+  if (!is_fixture && !is_moonshine) {
+    Fail(error_code::kModelNotFound, "unknown model '" + requested_model + "'");
     return;
   }
-  model_name_ = model->string_value();
+  model_name_ = requested_model;
 
   if (const JsonValue* preset = message.Find("preset"); preset != nullptr) {
     if (!preset->is_string() ||
@@ -220,6 +265,8 @@ void StreamSession::HandleOpen(const JsonValue& message) {
       return;
     }
   }
+  language_.clear();
+  prompt_.clear();
   for (const char* key : {"language", "prompt"}) {
     if (const JsonValue* value = message.Find(key); value != nullptr) {
       if (!value->is_string() ||
@@ -227,6 +274,11 @@ void StreamSession::HandleOpen(const JsonValue& message) {
         Fail(error_code::kInvalidMessage,
              std::string(key) + " must be a string (<= 4096 bytes)");
         return;
+      }
+      if (std::string(key) == "language") {
+        language_ = value->string_value();
+      } else {
+        prompt_ = value->string_value();
       }
     }
   }
@@ -238,30 +290,41 @@ void StreamSession::HandleOpen(const JsonValue& message) {
       Fail(error_code::kInvalidMessage, "options must be an object");
       return;
     }
-    for (const auto& field : options->object_items()) {
-      if (field.first != "fixture") {
-        Fail(error_code::kInvalidMessage,
-             "unknown options field '" + field.first + "'");
-        return;
+    if (is_fixture) {
+      for (const auto& field : options->object_items()) {
+        if (field.first != "fixture") {
+          Fail(error_code::kInvalidMessage,
+               "unknown options field '" + field.first + "'");
+          return;
+        }
+        if (!field.second.is_object()) {
+          Fail(error_code::kInvalidMessage,
+               "options.fixture must be an object");
+          return;
+        }
+        fixture_options = &field.second;
       }
-      if (!field.second.is_object()) {
-        Fail(error_code::kInvalidMessage, "options.fixture must be an object");
-        return;
-      }
-      fixture_options = &field.second;
+    } else if (!options->object_items().empty()) {
+      Fail(error_code::kInvalidMessage,
+           "model '" + requested_model + "' accepts no options");
+      return;
     }
   }
-  std::string option_error;
-  if (!ParseFixtureOptions(fixture_options, default_config_, &config,
-                           &option_error)) {
-    Fail(error_code::kInvalidMessage, option_error);
-    return;
+  if (is_fixture) {
+    std::string option_error;
+    if (!ParseFixtureOptions(fixture_options, default_config_, &config,
+                             &option_error)) {
+      Fail(error_code::kInvalidMessage, option_error);
+      return;
+    }
   }
 
+  bool outputs_provided = false;
   bool seen_transcript = false;
   bool seen_activity = false;
   bool seen_observation = false;
   if (const JsonValue* outputs = message.Find("outputs"); outputs != nullptr) {
+    outputs_provided = true;
     if (!outputs->is_array()) {
       Fail(error_code::kInvalidMessage, "outputs must be an array");
       return;
@@ -299,10 +362,16 @@ void StreamSession::HandleOpen(const JsonValue& message) {
         return;
       }
     }
-  } else {
-    seen_transcript = true;
-    seen_activity = true;
-    seen_observation = true;
+  }
+  uint32_t requested_mask = 0;
+  if (seen_transcript) {
+    requested_mask |= kOutputTranscript;
+  }
+  if (seen_activity) {
+    requested_mask |= kOutputActivity;
+  }
+  if (seen_observation) {
+    requested_mask |= kOutputObservation;
   }
 
   const JsonValue* input = message.Find("input");
@@ -311,43 +380,83 @@ void StreamSession::HandleOpen(const JsonValue& message) {
          "stream.open requires an input geometry object");
     return;
   }
-  uint64_t sample_rate = 0;
-  uint64_t channels = 0;
-  const JsonValue* format = input->Find("format");
-  if (!GetRequiredUint(*input, "sample_rate", &sample_rate) ||
-      !GetRequiredUint(*input, "channels", &channels) || format == nullptr ||
-      !format->is_string()) {
+  uint64_t input_sample_rate = 0;
+  uint64_t input_channels = 0;
+  const JsonValue* input_format = input->Find("format");
+  if (!GetRequiredUint(*input, "sample_rate", &input_sample_rate) ||
+      !GetRequiredUint(*input, "channels", &input_channels) ||
+      input_format == nullptr || !input_format->is_string()) {
     Fail(error_code::kInvalidMessage,
          "input requires integer sample_rate/channels and string format");
     return;
   }
-  if (sample_rate != 16000 || channels != 1 ||
-      format->string_value() != "pcm16le") {
-    Fail(error_code::kUnsupportedGeometry,
-         "unsupported input geometry; fixture requires sample_rate=16000, "
-         "channels=1, format=pcm16le");
-    return;
-  }
 
-  output_mask_ = 0;
+  if (is_fixture) {
+    output_mask_ = outputs_provided ? requested_mask : kOutputAll;
+    backend_ = std::make_unique<FixtureStreamBackend>(config, output_mask_);
+  } else {
+    const uint32_t supported_mask =
+        moonshine_->SupportedOutputs(requested_model);
+    if (supported_mask == 0) {
+      Fail(error_code::kSourceError,
+           "model '" + requested_model + "' advertises no outputs");
+      return;
+    }
+    const uint32_t mask = outputs_provided ? requested_mask : supported_mask;
+    if ((mask & ~supported_mask) != 0) {
+      Fail(error_code::kUnsupportedOutput,
+           "model '" + requested_model +
+               "' does not support every requested output");
+      return;
+    }
+    if (mask == 0) {
+      Fail(error_code::kUnsupportedOutput,
+           "model supports no requested output");
+      return;
+    }
+    output_mask_ = mask;
+    MoonshineStreamRequest backend_request;
+    backend_request.language = language_;
+    backend_request.prompt = prompt_;
+    backend_request.output_mask = mask;
+    bool retryable = false;
+    std::string open_error;
+    backend_ = moonshine_->OpenStream(requested_model, backend_request,
+                                      &retryable, &open_error);
+    if (!backend_) {
+      Fail(error_code::kSourceError,
+           open_error.empty() ? "native recognition stream unavailable"
+                              : open_error,
+           retryable);
+      return;
+    }
+  }
+  geometry_ = backend_->geometry();
+  limits_ = backend_->limits();
+
   output_names_.clear();
-  if (seen_transcript) {
-    output_mask_ |= kOutputTranscript;
+  if ((output_mask_ & kOutputTranscript) != 0) {
     output_names_.emplace_back("transcript");
   }
-  if (seen_activity) {
-    output_mask_ |= kOutputActivity;
+  if ((output_mask_ & kOutputActivity) != 0) {
     output_names_.emplace_back("activity");
   }
-  if (seen_observation) {
-    output_mask_ |= kOutputObservation;
+  if ((output_mask_ & kOutputObservation) != 0) {
     output_names_.emplace_back("observation");
   }
 
-  config_ = config;
-  backend_ = std::make_unique<FixtureStream>(config_, output_mask_);
-  geometry_ = backend_->geometry();
-  limits_ = backend_->limits();
+  if (input_sample_rate != geometry_.sample_rate ||
+      input_channels != geometry_.channels ||
+      input_format->string_value() != geometry_.format) {
+    backend_.reset();
+    Fail(error_code::kUnsupportedGeometry,
+         "unsupported input geometry; model requires sample_rate=" +
+             std::to_string(geometry_.sample_rate) +
+             ", channels=" + std::to_string(geometry_.channels) +
+             ", format=" + geometry_.format);
+    return;
+  }
+
   phase_ = Phase::kOpen;
   opened_ = true;
   start_time_ = std::chrono::steady_clock::now();
@@ -544,7 +653,10 @@ void StreamSession::HandleCancel(const JsonValue& message) {
     Fail(error_code::kInvalidMessage, "cancel reason must be a string");
     return;
   }
-  backend_.reset();
+  if (backend_) {
+    backend_->Cancel();
+    backend_.reset();
+  }
   MaybeEndOutputWait();
   JsonValue::Object fields;
   fields.emplace_back("type", JsonValue::String("cancelled"));
@@ -624,9 +736,9 @@ std::string StreamSession::FinalTranscript() const {
   return transcript;
 }
 
-JsonValue StreamSession::StatisticsJson(double stream_complete_ms) const {
+JsonValue StreamSession::StatisticsJson(double stream_complete_ms) {
   const std::string transcript = FinalTranscript();
-  JsonValue::Object stats;
+  std::vector<std::pair<std::string, JsonValue>> stats;
   stats.emplace_back("sample_rate", JsonValue::Uint(geometry_.sample_rate));
   stats.emplace_back("channels", JsonValue::Uint(geometry_.channels));
   stats.emplace_back("input_frames", JsonValue::Uint(accepted_frames_));
@@ -659,6 +771,9 @@ JsonValue StreamSession::StatisticsJson(double stream_complete_ms) const {
                      JsonValue::Uint(steps_processed_ > 0 ? 1u : 0u));
   stats.emplace_back("batch_size_max",
                      JsonValue::Uint(steps_processed_ > 0 ? 1u : 0u));
+  if (backend_) {
+    backend_->AugmentStatistics(&stats);
+  }
   return JsonValue::ObjectValue(std::move(stats));
 }
 
@@ -667,51 +782,60 @@ void StreamSession::Pump() {
     return;
   }
   while (true) {
-    if (backend_->HasPendingStep()) {
-      const uint64_t batch = backend_->NextStepEventCount();
-      const uint64_t unacked = last_published_seq_ - last_acked_seq_;
-      if (batch == 0) {
-        Fail(error_code::kInternalError, "backend step produced no events");
+    const uint64_t unacked = last_published_seq_ - last_acked_seq_;
+    if (unacked >= limits_.max_unacked_events) {
+      MarkOutputWaitStart();
+      return;
+    }
+    const uint64_t free_slots = limits_.max_unacked_events - unacked;
+    BackendOutput output;
+    const bool progressed = backend_->Advance(free_slots, &output);
+    if (output.fatal) {
+      Fail(error_code::kSourceError,
+           output.error.empty() ? "source error" : output.error);
+      return;
+    }
+    if (output.events.size() > free_slots) {
+      Fail(error_code::kInternalError, "backend exceeded event window");
+      return;
+    }
+    bool published = false;
+    for (const auto& event : output.events) {
+      if (!PublishEvent(event)) {
         return;
       }
-      if (unacked + batch > limits_.max_unacked_events) {
-        MarkOutputWaitStart();
+      published = true;
+    }
+    bool credited = false;
+    if (output.consumed_frames > 0) {
+      if (output.consumed_frames > accepted_frames_ - consumed_frames_) {
+        Fail(error_code::kInternalError,
+             "backend reported consumed frames beyond accepted input");
         return;
       }
-      if (config_.processing_delay_ms > 0) {
-        std::this_thread::sleep_for(
-            std::chrono::milliseconds(config_.processing_delay_ms));
-      }
-      uint64_t consumed = 0;
-      std::vector<StreamEvent> events;
-      events.reserve(static_cast<size_t>(batch));
-      backend_->ProcessStep(&consumed, &events);
-      for (const auto& event : events) {
-        if (!PublishEvent(event)) {
-          return;
-        }
-      }
-      consumed_frames_ += consumed;
-      ++steps_processed_;
+      consumed_frames_ += output.consumed_frames;
+      credited = true;
       if (!eof_) {
         JsonValue::Object credit;
         credit.emplace_back("type", JsonValue::String("input.credit"));
-        credit.emplace_back("frames", JsonValue::Uint(consumed));
+        credit.emplace_back("frames", JsonValue::Uint(output.consumed_frames));
         if (!SendJson(JsonValue::ObjectValue(std::move(credit)))) {
           return;
         }
       }
+    }
+    if (progressed && (published || credited)) {
+      ++steps_processed_;
       continue;
     }
-    if (backend_->eof() && backend_->done()) {
+    if (backend_->done()) {
       const double now_ms = ElapsedMs();
       if (!has_recognition_complete_) {
         has_recognition_complete_ = true;
         recognition_complete_ms_ = now_ms;
         service_ms_ = now_ms;
       }
-      const uint64_t unacked = last_published_seq_ - last_acked_seq_;
-      if (unacked > 0) {
+      if (last_published_seq_ - last_acked_seq_ > 0) {
         MarkOutputWaitStart();
         return;
       }
@@ -724,12 +848,23 @@ void StreamSession::Pump() {
       fields.emplace_back("transcript", JsonValue::String(FinalTranscript()));
       fields.emplace_back("statistics", StatisticsJson(stream_complete_ms));
       phase_ = Phase::kTerminal;
-      backend_.reset();
+      if (backend_) {
+        backend_->Cancel();
+        backend_.reset();
+      }
       SendJson(JsonValue::ObjectValue(std::move(fields)));
       callbacks_->RequestClose();
       return;
     }
-    return;
+    if (progressed) {
+      continue;
+    }
+    if (!published && !credited) {
+      if (last_published_seq_ - last_acked_seq_ > 0) {
+        MarkOutputWaitStart();
+      }
+      return;
+    }
   }
 }
 
@@ -738,7 +873,10 @@ void StreamSession::OnDisconnect() {
     return;
   }
   phase_ = Phase::kTerminal;
-  backend_.reset();
+  if (backend_) {
+    backend_->Cancel();
+    backend_.reset();
+  }
 }
 
 }  // namespace loom_serve_voice

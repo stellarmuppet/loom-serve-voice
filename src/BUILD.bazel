@@ -16,6 +16,19 @@ cc_library(
 )
 
 cc_library(
+    name = "stream_backend",
+    hdrs = [
+        "json.h",
+        "stream_backend.h",
+        "fixture_backend.h",
+    ],
+    deps = [
+        ":fixture_backend",
+        ":json",
+    ],
+)
+
+cc_library(
     name = "fixture_backend",
     srcs = ["fixture_backend.cc"],
     hdrs = ["fixture_backend.h"],
@@ -34,6 +47,7 @@ cc_library(
     deps = [
         ":fixture_backend",
         ":json",
+        ":stream_backend",
         "//include:protocol",
         "//include:version",
     ],
@@ -52,12 +66,42 @@ cc_library(
     ],
 )
 
+cc_library(
+    name = "moonshine_backend",
+    srcs = ["moonshine_backend.cc"],
+    hdrs = ["moonshine_backend.h"],
+    copts = ["-pthread"],
+    linkopts = ["-pthread"],
+    deps = [
+        ":fixture_backend",
+        ":stream_backend",
+        "@hrx//loom/binding/c/target/amdgpu:iree_hal",
+        "@hrx//loom/binding/c/target/configured",
+        "@hrx//loom/binding/c/target/cpu:iree_hal",
+        "@hrx//loom/src/loom/runtime/device",
+        "@hrx//loom/src/loom/runtime/host",
+        "@hrx//loom/src/loom/serve/server:configuration",
+        "@hrx//loom/src/loom/serve/server:device_configuration",
+        "@hrx//loom/src/loom/serve/service/recognition:events",
+        "@hrx//loom/src/loom/serve/service/recognition:model",
+        "@hrx//loom/src/loom/serve/service/recognition:request",
+        "@hrx//loom/src/loom/serve/service/recognition:stream",
+        "@hrx//loom/src/loom/serve/service/recognition:transcript",
+        "@hrx//loom/src/loom/service:kind",
+        "@hrx//loom/src/loom/tools/loom-serve:options",
+        "@hrx//runtime/src/iree/base",
+        "@hrx//runtime/src/iree/tooling:device_util",
+        "@hrx//runtime/src/iree/tooling:device_profiling",
+    ],
+)
+
 cc_binary(
     name = "loom-serve-voice",
     srcs = ["main.cc"],
     copts = ["-pthread"],
     linkopts = ["-pthread"],
     deps = [
+        ":moonshine_backend",
         ":websocket",
         "//include:protocol",
     ],

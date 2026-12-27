@@ -8,6 +8,7 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -16,7 +17,10 @@
 #include <atomic>
 #include <cctype>
 #include <cerrno>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -207,6 +211,10 @@ std::string HttpErrorResponse(int status, const char* reason) {
 struct VoiceServerState {
   VoiceServer::Options options;
   std::atomic<uint64_t> next_stream_id{1};
+  std::mutex clients_mutex;
+  std::condition_variable clients_cv;
+  std::set<int> client_fds;
+  int active_handlers = 0;
 };
 
 std::string ComputeWebSocketAccept(std::string_view key) {
@@ -645,6 +653,14 @@ void VoiceServer::Stop() {
     shutdown(fd, SHUT_RDWR);
     close(fd);
   }
+  if (state_) {
+    std::unique_lock<std::mutex> lock(state_->clients_mutex);
+    for (const int client_fd : state_->client_fds) {
+      shutdown(client_fd, SHUT_RDWR);
+    }
+    state_->clients_cv.wait_for(lock, std::chrono::seconds(5),
+                                [&]() { return state_->active_handlers == 0; });
+  }
 }
 
 void VoiceServer::Run(volatile sig_atomic_t* stop_flag) {
@@ -677,7 +693,27 @@ void VoiceServer::Run(volatile sig_atomic_t* stop_flag) {
         }
         continue;
       }
+      {
+        std::lock_guard<std::mutex> lock(state_->clients_mutex);
+        state_->client_fds.insert(client);
+        ++state_->active_handlers;
+      }
       std::thread([state = state_, client]() {
+        struct ActiveGuard {
+          std::shared_ptr<VoiceServerState> state;
+          int fd;
+          ~ActiveGuard() {
+            {
+              std::lock_guard<std::mutex> lock(state->clients_mutex);
+              state->client_fds.erase(fd);
+              --state->active_handlers;
+            }
+            state->clients_cv.notify_all();
+          }
+        } guard{state, client};
+        int no_delay = 1;
+        setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &no_delay,
+                   sizeof(no_delay));
         WebSocketConnection ws(client, state->options.max_message_bytes);
         if (!ws.AcceptHandshake()) {
           return;
@@ -695,7 +731,8 @@ void VoiceServer::Run(volatile sig_atomic_t* stop_flag) {
         Callbacks callbacks(&ws);
         const std::string stream_id =
             "s-" + std::to_string(state->next_stream_id.fetch_add(1));
-        StreamSession session(&callbacks, stream_id, state->options.fixture);
+        StreamSession session(&callbacks, stream_id, state->options.fixture,
+                              state->options.moonshine);
         bool peer_closed = false;
         while (!session.terminal()) {
           WsMessage message;

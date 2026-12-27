@@ -16,6 +16,7 @@
 
 #include "fixture_backend.h"
 #include "json.h"
+#include "stream_backend.h"
 
 namespace loom_serve_voice {
 
@@ -31,11 +32,12 @@ class SessionCallbacks {
 
 // One `loom.stream.v1` session (one stream per connection in v0). The session
 // is transport-neutral: WebSocket, in-memory test harnesses and future local
-// bindings all drive the same state machine and fixture backend.
+// bindings all drive the same state machine and backend contract.
 class StreamSession {
  public:
   StreamSession(SessionCallbacks* callbacks, std::string stream_id,
-                FixtureConfig default_config);
+                FixtureConfig default_config,
+                MoonshineHost* moonshine = nullptr);
   ~StreamSession();
 
   StreamSession(const StreamSession&) = delete;
@@ -61,7 +63,7 @@ class StreamSession {
   void HandleCancel(const JsonValue& message);
   void Pump();
   bool PublishEvent(const StreamEvent& event);
-  JsonValue StatisticsJson(double stream_complete_ms) const;
+  JsonValue StatisticsJson(double stream_complete_ms);
   double ElapsedMs() const;
   void MarkOutputWaitStart();
   void MaybeEndOutputWait();
@@ -70,6 +72,7 @@ class StreamSession {
   SessionCallbacks* callbacks_ = nullptr;
   std::string stream_id_;
   FixtureConfig default_config_;
+  MoonshineHost* moonshine_ = nullptr;
 
   Phase phase_ = Phase::kAwaitingOpen;
   bool opened_ = false;
@@ -77,10 +80,11 @@ class StreamSession {
 
   std::string request_id_;
   std::string model_name_;
+  std::string language_;
+  std::string prompt_;
   std::vector<std::string> output_names_;
   uint32_t output_mask_ = 0;
-  FixtureConfig config_;
-  std::unique_ptr<FixtureStream> backend_;
+  std::unique_ptr<StreamBackend> backend_;
   StreamGeometry geometry_;
   StreamLimits limits_;
 

@@ -93,8 +93,50 @@ prototyping inside `hrx-system`/`loom-serve` first.
     cancel/disconnect, concurrent streams over real WebSocket and stats.
   - `docs/protocol.md` synchronized with the implemented behavior.
   - `./scripts/ci.sh` passes (clang-format dry-run + `bazel test //...`).
-- Next: milestone 2 (`sw-aw7.2`) Moonshine Streaming Tiny continuing-input
-  backend; milestone 5/6 (`sw-aw7.5`/`.6`) half-streaming Granite/Qwen3-ASR
-  can proceed in parallel now that the wire contract is concrete; milestone 3
-  (`sw-aw7.3`) media-hub streaming role + Tap-to-Start policy spike after
-  `.2`; milestone 4 upstream alignment consult after `.3`.
+- **Milestone 2 complete (`sw-aw7.2`, 2026-12-27):** Moonshine Streaming
+  Tiny continuing-input backend hosted through the upstream native
+  recognition stream service (`loom_serve_recognition_stream_service_*`),
+  new `src/moonshine_backend.{h,cc}` + `src/stream_backend.h` abstraction +
+  `scripts/moonshine_smoke.py` stdlib WebSocket client:
+  - Loads fetched card `/home/stella/media-hub-ws/cache/loom/moonshine-streaming-tiny`
+    (MIT, `streaming` preset) via upstream `loom_serve_model_configuration_*`
+    and `loom_serve_recognition_load_*` on **GPU 0** (`amdgpu://0`, media
+    card; no `gpu-lock`; GPU 1/qwen4-loom untouched).
+  - Wire profile: model names `moonshine`,
+    `moonshine-ai/moonshine-streaming-tiny`, `moonshine-streaming-tiny`;
+    transcript-only output (activity/observation -> `unsupported_output`);
+    fixed 16 kHz mono PCM16 wire geometry (host converts to native F32LE);
+    limits `max_input_frames=655360`, `input_credit_frames=320` (native input
+    window / 20 ms quantum), `max_unacked_events=64`; native consumption
+    drives `input.credit` deltas; EOF -> `stream_finish`; cancel/disconnect
+    closes stream; 4 resident slots (busy -> `source_error`,
+    `retryable:true`); native timing breakdown in `statistics.native_*_ms`.
+  - Adds fixture-model session tests for Moonshine dispatch/outputs/options/
+    geometry/busy/statistics through a fake backend (no GPU in `ci.sh`).
+  - **GPU 0 evidence (recorded 2026-12-27, server `--device=amdgpu://0
+    --workers=8 --pool-backing=elastic`):** single stream `short.pcm`
+    (61,440 frames = 3.84 s) over WebSocket produced exact reference
+    transcript `"Good day, streaming speech should remain clear when the
+    listener interrupts."`; open->complete ~1.29–1.35 s (RTF ≈0.34–0.35),
+    first transcript ~0.09–0.17 s, 10 transcript events, 296 batches,
+    transcript_bytes 76; `chunk_frames=160` and `320` both exact; three
+    concurrent streams all exact (~2.6–3.4 s wall under GPU contention);
+    100-frame partial and 1 s silence complete cleanly with empty transcript
+    (~13 ms / ~173 ms); fixture model still works alongside Moonshine;
+    graceful SIGTERM exits 0 with no core. Earlier 160-frame stalls were
+    traced to the Python test client's select+buffer bug and Nagle/delayed-ACK
+    on loopback (fixed with TCP_NODELAY + buffered-read handling); server
+    protocol flow control itself passed. CPU Moonshine reference is not
+    available upstream (AMDGPU-only kernels); fixture tests cover CPU.
+  - Host bridge note: prototype links upstream Loom recognition/runtime
+    implementation targets (`@hrx//loom/...`) via the local `../hrx-system`
+    override and `--nocheck_visibility` (documented in README and
+    `docs/upstream-alignment.md`); no edits to `hrx-system`/ROCm remotes. The
+    upstream visibility/public embedding boundary is an input to the
+    milestone 4 alignment consult.
+  - `./scripts/ci.sh` passes (5 tests; clang-format across include/src/tests).
+- Next: milestone 3 (`sw-aw7.3`) media-hub streaming role + Tap-to-Start
+  policy spike; milestone 5/6 (`sw-aw7.5`/`.6`) half-streaming
+  Granite/Qwen3-ASR can proceed in parallel now that the wire contract and
+  Moonshine host are concrete; milestone 4 upstream alignment consult after
+  `.3`.

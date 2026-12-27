@@ -71,6 +71,60 @@ while keeping the model contract host-agnostic.
    read-only from this workspace; share findings/protocol notes with the lead
    and only prepare upstream changes when explicitly approved.
 
+## Prototype host notes (`sw-aw7.2`, 2026-12-27)
+
+The Moonshine continuing-input host added in `src/moonshine_backend.cc`
+validates the wire profile against real upstream code without modifying
+`hrx-system` or vendoring runtime sources:
+
+- **Upstream pieces reused directly** (through the workspace-local
+  `local_path_override` for the `hrx` module):
+  - `@hrx//loom/src/loom/serve/service/recognition:{model,stream,events,request,transcript}`
+    (`loom_serve_model_configuration_*` resolves/loads the fetched card;
+    `loom_serve_recognition_load_*` prepares/activates the model;
+    `loom_serve_recognition_stream_service_*` is the native continuing stream
+    service with bounded rows, input credit, source-ordered events,
+    cancellation and statistics);
+  - `@hrx//loom/src/loom/serve/server:configuration` and
+    `:device_configuration`, `@hrx//loom/src/loom/tools/loom-serve:options`
+    (model card/deployment loading, device group allocation);
+  - `@hrx//loom/src/loom/runtime/{host,device}` and the configured compiler
+    providers (`@hrx//loom/binding/c/target/{configured,cpu:iree_hal,amdgpu:iree_hal}`)
+    for the task executor, HAL devices, JIT compiler and GPU 0 execution.
+- **Temporary bridge:** upstream serves most runtime/recognition targets
+  under private visibility (`//loom/src/loom/serve:implementation`,
+  `//loom/src/loom/runtime:__subpackages__`), and there is no public stable
+  embedding target for the native continuing recognition stream service.
+  `.bazelrc` therefore enables `build --nocheck_visibility` for this
+  reference repo and links those implementation targets directly. This is a
+  prototype-only integration detail; after the milestone 4 consult we should
+  either propose small upstream public aliases/an embedding header in
+  `hrx-system` (with approval) or move this host into upstream `loom-serve`
+  itself.
+- **Host observations:**
+  - Moonshine advertises `outputs = transcript` only; `activity`/
+    `observation` remain fixture-first until model fan-out. Its request ABI
+    requires empty/`en` language, empty prompt and greedy decoding; the wire
+    protocol stays generic and surfaces model rejection as `source_error`.
+  - `generator.input_capacity` is 320 frames (20 ms encoder quantum), so v0
+    advertises `input_credit_frames = 320` and maps native credit growth to
+    wire `input.credit` deltas; `max_input_frames = frame_limit = 655360`.
+  - Native events are consumed into the bounded wire event queue; when the
+    wire unacked window is full, the host stops calling
+    `loom_serve_recognition_stream_service_advance`. Native `output_wait_ns`
+    therefore measures host-side scheduling waits rather than client acks;
+    the wire session reports its own `output_wait_ms`.
+  - Native statistics map onto the standard `statistics` fields plus
+    `native_*_ms` phase breakdowns; upstream may want to expose this map more
+    directly in a stream profile.
+  - `loom_serve_recognition_stream_service_try_open` returns OK with NULL
+    when all 4 source rows are occupied (bounded admission); the wire profile
+    maps that to `source_error` with `retryable: true` (consider a dedicated
+    `busy`/`unavailable` code in upstream profile).
+  - Candidate upstream delta: public embedding declarations/targets for
+    recognition model load + native stream service, plus the `observation`
+    event/stream profile proposal. No upstream changes made.
+
 ## Open questions for lead/upstream consultation (after prototype)
 
 - Endpoint naming and framing: `/v1/realtime` (WS JSON+binary) vs a dedicated
