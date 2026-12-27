@@ -6,9 +6,12 @@
 
 """Bazel module identity for the loom-serve-voice reference server.
 
-The first spike is dependency-free (protocol/fixture shell). When the Loom
-model host is wired in, add the HRX module dependency/override here following
-upstream hrx-system conventions rather than vendoring runtime code.
+`hrx` is the upstream Loom/HRX Bazel module (`MODULE.bazel` name `hrx` in
+hrx-system). The workspace-local override points at the sibling checkout
+`sources/hrx-system` (workspace layout cloned under `sources/`); standalone
+builds can override with `--override_module=hrx=/path/to/hrx-system` or a
+`git_override` pinned to the fork commit used by the workspace (currently
+`ad1e21cf4061edf7d84a22b358b5d015561ba17d`). Do not vendor Loom runtime code.
 """
 
 module(
@@ -17,6 +20,17 @@ module(
     bazel_compatibility = [">=9.3.2"],
 )
 
+# Loom native recognition stream service, runtime host, WebSocket transport
+# and model package contracts (module `hrx` from hrx-system). Targets are
+# referenced as `@hrx//loom/src/loom/serve/...` (public targets such as
+# `@hrx//loom/src/loom/serve/service/recognition:stream` where exported;
+# implementation packages follow upstream visibility rules).
+bazel_dep(name = "hrx", version = "0.0.0")
+local_path_override(
+    module_name = "hrx",
+    path = "../hrx-system",
+)
+
 # Bazel 9 requires explicit C/C++ rules. Pin the same rules_cc version used by
-# upstream hrx-system so BUILD files stay portable when HRX is added.
+# upstream hrx-system so BUILD files stay portable.
 bazel_dep(name = "rules_cc", version = "0.2.26")

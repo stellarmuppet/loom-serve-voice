@@ -67,7 +67,9 @@ prototyping inside `hrx-system`/`loom-serve` first.
   cloned.
 - Upstream-style scaffold: Apache-2.0 WITH LLVM-exception license/NOTICE,
   `.editorconfig`, `.clang-format`, `.bazelversion`, `.bazelrc`,
-  `MODULE.bazel`, `BUILD.bazel`, minimal `include/.../version.h` + test,
+  `MODULE.bazel` (with `bazel_dep(name="hrx", version="0.0.0")` +
+  `local_path_override` to `../hrx-system`, resolving `@hrx//loom/...`
+  targets), `BUILD.bazel`, minimal `include/.../version.h` + test,
   `scripts/ci.sh`.
 - Draft protocol (`docs/protocol.md`) and upstream alignment notes
   (`docs/upstream-alignment.md`) written.

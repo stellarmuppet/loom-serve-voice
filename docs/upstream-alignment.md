@@ -54,9 +54,15 @@ while keeping the model contract host-agnostic.
    normalized transcript/observation events. Do not leak token spellings into
    the wire protocol.
 5. **Reuse upstream runtime:** do not fork or vendor Loom runtime/compiler.
-   The spike's fixture backend is dependency-free; the Moonshine real backend
-   should reuse upstream native recognition stream/service code via a minimal
-   host/link or a narrow adapter, not reimplement execution/scheduling.
+   `MODULE.bazel` takes `bazel_dep(name = "hrx", version = "0.0.0")` with a
+   workspace-local `local_path_override` to `../hrx-system` (standalone clones
+   can use `--override_module=hrx=...` or a `git_override` pinned to the fork
+   commit `ad1e21cf4061edf7d84a22b358b5d015561ba17d`). Targets live under
+   `@hrx//loom/...` (e.g. `@hrx//loom/src/loom/serve/service/recognition:stream`
+   and `@hrx//loom/src/loom/runtime/host`). The fixture protocol shell does not
+   link them yet; the Moonshine real backend should reuse upstream native
+   recognition stream/service code via a minimal host/link or a narrow adapter,
+   not reimplement execution/scheduling.
 6. **Transport alignment:** inspect `#2056` `/v1/realtime` branch/coordinator
    before freezing WebSocket endpoint names/framing. Keep the logical schema
    versioned (`loom.stream.v1`) and transport-neutral so a Unix-socket/local

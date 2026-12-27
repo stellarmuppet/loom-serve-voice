@@ -77,10 +77,17 @@ small incubation repo:
   notices; `NOTICE` records this project's status.
 - **Formatting/editor conventions:** `.clang-format` (Google-based, insert
   braces), `.editorconfig`, `.gitignore` and `.bazelversion` mirror upstream.
-- **Build:** source-tree **Bazel** (`MODULE.bazel`, `BUILD.bazel`); the
-  protocol shell is dependency-free for now. When the Loom model host is
-  wired in, depend on the HRX/Loom module (or local override during
-  development) rather than vendoring runtime code.
+- **Build:** source-tree **Bazel** (`MODULE.bazel`, `BUILD.bazel`) following
+  upstream HRX/Loom conventions. `MODULE.bazel` takes the upstream Loom/HRX
+  module as `bazel_dep(name = "hrx", version = "0.0.0")`; during workspace
+  development a `local_path_override` points at the sibling checkout
+  `../hrx-system` (`sources/hrx-system`), which resolves targets such as
+  `@hrx//loom/src/loom/serve/service/recognition:stream`,
+  `@hrx//loom/src/loom/runtime/host` and the WebSocket transport. Standalone
+  builds can override with `--override_module=hrx=/path/to/hrx-system` or a
+  `git_override` pinned to the fork commit used by this workspace
+  (`ad1e21cf4061edf7d84a22b358b5d015561ba17d`). Do not vendor Loom runtime
+  code; the fixture protocol shell does not link model/runtime targets yet.
 - **Developer checks:** `scripts/ci.sh` runs `clang-format --dry-run --Werror`
   when available and `bazel test //...` (uses the workspace-local HRX Bazel
   tool root when present). Upstream `dev.py`/CMake install and embedding
